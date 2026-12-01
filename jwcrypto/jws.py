@@ -200,6 +200,7 @@ class JWS:
         self.objects = {}
         self.objects['payload'] = payload
         self.verifylog = None
+        self._verified_signature = None
         self._allowed_algs = None
         self.header_registry = JWSEHeaderRegistry(JWSHeaderRegistry)
         if header_registry:
@@ -336,6 +337,7 @@ class JWS:
 
         self.verifylog = []
         self.objects['valid'] = False
+        self._verified_signature = None
         obj = self.objects
         missingkey = False
         if 'signature' in obj:
@@ -347,6 +349,7 @@ class JWS:
                              obj.get('protected', None),
                              obj.get('header', None))
                 obj['valid'] = True
+                self._verified_signature = 0
             except Exception as e:  # pylint: disable=broad-except
                 if isinstance(e, JWKeyNotFound):
                     missingkey = True
@@ -354,7 +357,7 @@ class JWS:
 
         elif 'signatures' in obj:
             payload = self._get_obj_payload(obj, detached_payload)
-            for o in obj['signatures']:
+            for idx, o in enumerate(obj['signatures']):
                 try:
                     self._verify(alg, key,
                                  payload,
@@ -363,6 +366,8 @@ class JWS:
                                  o.get('header', None))
                     # Ok if at least one verifies
                     obj['valid'] = True
+                    if self._verified_signature is None:
+                        self._verified_signature = idx
                 except Exception as e:  # pylint: disable=broad-except
                     if isinstance(e, JWKeyNotFound):
                         missingkey = True
@@ -424,6 +429,7 @@ class JWS:
         :raises JWKeyNotFound: if key is a JWKSet and the key is not found.
         """
         self.objects = {}
+        self._verified_signature = None
         o = {}
         try:
             try:
@@ -656,16 +662,19 @@ class JWS:
                 p = None
             return self._merge_check_headers(p, obj.get('header', {}))
         elif 'signatures' in self.objects:
-            jhl = []
-            for o in obj['signatures']:
-                jh = {}
-                if 'protected' in o:
-                    p = json_decode(o['protected'])
-                else:
-                    p = None
-                jh = self._merge_check_headers(p, o.get('header', {}))
-                jhl.append(jh)
-            return jhl
+            if not self.is_valid or self._verified_signature is None:
+                raise InvalidJWSOperation(
+                    "JOSE Header not available, token not verified")
+            try:
+                o = obj['signatures'][self._verified_signature]
+            except (IndexError, TypeError) as e:
+                raise InvalidJWSOperation(
+                    "JOSE Header not available") from e
+            if 'protected' in o:
+                p = json_decode(o['protected'])
+            else:
+                p = None
+            return self._merge_check_headers(p, o.get('header', {}))
         else:
             raise InvalidJWSOperation("JOSE Header(s) not available")
 

@@ -183,7 +183,8 @@ class JWT:
          from RFC 7519 - 4.1 are evaluated.
         :param check_claims: An optional dict of claims that must be
          present in the token, if the value is not None the claim must
-         match exactly.
+         match exactly. The special 'kid' entry is checked against the
+         verified JOSE header instead of the claims.
         :param expected_type: An optional string that defines what kind
          of token to expect when validating a deserialized token.
          Supported values: "JWS" or "JWE"
@@ -248,9 +249,14 @@ class JWT:
     def header(self, h):
         if isinstance(h, dict):
             eh = json_encode(h)
+        elif not isinstance(h, (str, bytes)):
+            raise ValueError("JWT header must be a single JSON object")
         else:
             eh = h
             h = json_decode(eh)
+
+        if not isinstance(h, dict):
+            raise ValueError("JWT header must be a single JSON object")
 
         if h.get('b64') is False:
             raise ValueError("b64 header is invalid."
@@ -495,7 +501,7 @@ class JWT:
         self._check_string_claim('jti', check_claims)
         self._check_string_claim('typ', check_claims)
 
-    def _check_provided_claims(self, payload):
+    def _check_provided_claims(self, payload, header=None):
         try:
             if isinstance(payload, dict):
                 claims = copy.deepcopy(payload)
@@ -526,6 +532,17 @@ class JWT:
             return json_encode(claims)
 
         for name, value in self._check_claims.items():
+            # 'kid' is a JOSE header parameter, so bind it to the verified
+            # signature's header instead of looking it up in the claims.
+            if name == 'kid':
+                if header is None or 'kid' not in header:
+                    raise JWTMissingClaim("Header parameter kid is missing")
+                if value is not None and value != header['kid']:
+                    raise JWTInvalidClaimValue(
+                        "Invalid 'kid' value. Expected '%s' got '%s'" % (
+                            value, header['kid']))
+                continue
+
             if name not in claims:
                 raise JWTMissingClaim("Claim %s is missing" % (name, ))
 
@@ -667,6 +684,10 @@ class JWT:
 
         try:
             validate_fn(key)
+            header = self.token.jose_header
+            if not isinstance(header, dict):
+                raise ValueError(
+                    "JWT JOSE header must be a single JSON object")
             self.deserializelog.append("Success")
         except Exception as e:  # pylint: disable=broad-except
             if isinstance(self.token, JWS):
@@ -679,11 +700,11 @@ class JWT:
                 raise JWTMissingKey() from e
             raise
 
-        self.header = self.token.jose_header
+        self.header = header
         payload = self.token.payload
         if isinstance(payload, bytes):
             payload = payload.decode('utf-8')
-        self._claims = self._check_provided_claims(payload)
+        self._claims = self._check_provided_claims(payload, header)
 
     @staticmethod
     def _is_json_serialization(jwt):

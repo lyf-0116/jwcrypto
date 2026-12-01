@@ -1134,7 +1134,34 @@ class TestJWS(unittest.TestCase):
         sig = s.serialize()
         s.deserialize(sig, A6_example['key1'])
         s.deserialize(A6_serialized, A6_example['key2'])
-        self.assertEqual(A6_example['jose_header'], s.jose_header)
+        self.assertEqual(A6_example['jose_header'][1], s.jose_header)
+
+    def test_multiple_signatures_verified_header(self):
+        s = jws.JWS(A6_example['payload'])
+        s.add_signature(A6_example['key1'], None,
+                        A6_example['protected1'],
+                        A6_example['header1'])
+        s.add_signature(A6_example['key2'], None,
+                        A6_example['protected2'],
+                        A6_example['header2'])
+        serialized = s.serialize()
+
+        for key, index in ((A6_example['key1'], 0),
+                           (A6_example['key2'], 1),
+                           (A6_example['key1'], 0)):
+            s = jws.JWS()
+            s.deserialize(serialized, key)
+            self.assertEqual(A6_example['jose_header'][index],
+                             s.jose_header)
+
+        s = jws.JWS()
+        s.deserialize(serialized)
+        wrong_key = jwk.JWK.generate(kty='oct', alg='HS256')
+        with self.assertRaises(jws.InvalidJWSSignature):
+            s.verify(wrong_key)
+        self.assertFalse(s.is_valid)
+        with self.assertRaises(jws.InvalidJWSOperation):
+            s.jose_header
 
     def test_A7(self):
         s = jws.JWS(A6_example['payload'])
@@ -2095,6 +2122,56 @@ A2_token = \
 
 
 class TestJWT(unittest.TestCase):
+
+    def test_multiple_signatures_verified_header(self):
+        key1 = jwk.JWK.generate(kty='oct', alg='HS256', kid='tenant-a')
+        key2 = jwk.JWK.generate(kty='oct', alg='HS256', kid='tenant-b')
+        claims = {'iss': 'tenant-b', 'exp': 9999999999}
+        s = jws.JWS(json_encode(claims))
+        s.add_signature(key1, protected={'alg': 'HS256', 'kid': 'tenant-a'})
+        s.add_signature(key2, protected={'alg': 'HS256', 'kid': 'tenant-b'})
+        serialized = s.serialize()
+
+        for key, kid in ((key1, 'tenant-a'), (key2, 'tenant-b')):
+            t = jwt.JWT()
+            t.token = jws.JWS()
+            t.token.deserialize(serialized)
+            t.validate(key)
+            self.assertEqual(kid, json_decode(t.header)['kid'])
+
+    def test_reject_list_jose_header(self):
+        key1 = jwk.JWK.generate(kty='oct', alg='A128KW', kid='key1')
+        key2 = jwk.JWK.generate(kty='oct', alg='A128KW', kid='key2')
+        e = jwe.JWE(plaintext=json_encode({'exp': 9999999999}),
+                    protected={'enc': 'A128GCM'})
+        e.add_recipient(key1, header={'alg': 'A128KW', 'kid': 'key1'})
+        e.add_recipient(key2, header={'alg': 'A128KW', 'kid': 'key2'})
+
+        t = jwt.JWT(expected_type='JWE')
+        t.token = jwe.JWE()
+        t.token.deserialize(e.serialize())
+        with self.assertRaises(ValueError):
+            t.validate(key1)
+
+    def test_kid_bound_to_claims_validation(self):
+        key = jwk.JWK.generate(kty='oct', alg='HS256', kid='tenant-a')
+        claims = {'iss': 'tenant-a', 'exp': 9999999999}
+        t = jwt.JWT(header={'alg': 'HS256', 'kid': 'tenant-a'},
+                    claims=claims)
+        t.make_signed_token(key)
+        token = t.serialize()
+
+        jwt.JWT(jwt=token, key=key,
+                check_claims={'kid': 'tenant-a', 'iss': 'tenant-a'})
+        with self.assertRaises(jwt.JWTInvalidClaimValue):
+            jwt.JWT(jwt=token, key=key,
+                    check_claims={'kid': 'tenant-b'})
+
+        t = jwt.JWT(header={'alg': 'HS256'}, claims=claims)
+        t.make_signed_token(key)
+        with self.assertRaises(jwt.JWTMissingClaim):
+            jwt.JWT(jwt=t.serialize(), key=key,
+                    check_claims={'kid': 'tenant-a'})
 
     def test_A1(self):
         key = jwk.JWK(**E_A2_key)
